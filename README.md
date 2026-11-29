@@ -52,3 +52,16 @@ All commands are run from the root of the project, from a terminal:
 ## 👀 Want to learn more?
 
 Feel free to check [our documentation](https://docs.astro.build) or jump into our [Discord server](https://astro.build/chat).
+
+## Claude Code in the Devcontainer
+
+Claude Code is installed automatically via the [Claude Code Dev Container Feature](https://github.com/anthropics/devcontainer-features/tree/main/src/claude-code) when the container is built. Authentication state and settings are persisted across rebuilds via a named Docker volume mounted at `/home/node/.claude`.
+
+**To use Claude Code with WebStorm:**
+
+1. Open the project in WebStorm and connect to the devcontainer via **File → Remote Development → Dev Containers**.
+2. Once inside the container, open a terminal (`` Alt+F12 ``) and run `claude` to sign in.
+3. Follow the authentication prompt — if the browser callback doesn't reach the container, copy the code shown in the browser and paste it at the `Paste code here if prompted` terminal prompt.
+4. After signing in, run `claude` from any terminal session inside the container to start working.
+
+> Authentication and settings persist across container rebuilds thanks to the `claude-code-config` named volume.

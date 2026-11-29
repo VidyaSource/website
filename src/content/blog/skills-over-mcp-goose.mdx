@@ -1,0 +1,153 @@
+---
+author: neil-chaudhuri
+title: "Skills over MCP: Use MCP Server Skills in goose Now"
+description: "Skills over MCP (SEP-2640) lets an MCP server ship Agent Skills with its tools. Learn how the spec works, where goose stands, and how to use it today."
+image: "/img/blog/skills-over-mcp-goose.webp"
+date: 2026-11-29
+tags:
+- AI
+- MCP
+- Agent Skills
+- Open Source
+- Software Engineering
+- Architecture
+- TypeScript
+- Rust
+---
+
+Anthropic just announced [Skills over MCP](https://claude.com/resources/articles/skills-over-mcp-tasks-and-more) in public beta for Claude and Claude Code alongside general availability for MCP Tasks and Elicitation. Behind that product launch sits something even more important
+for teams building real agentic systems: The [Model Context Protocol (MCP)](https://modelcontextprotocol.io) community finalized [SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension), and the [Skills Over MCP Working Group](https://modelcontextprotocol.io/community/working-groups/skills-over-mcp) published the official `io.modelcontextprotocol/skills` extension.
+
+If you have ever watched [*The Bear*](/blog/lessons-from-the-bear-for-tech-leaders/), you know that handing a line cook a sharp knife and a six-burner range does not produce a Michelin-star dish. The kitchen runs on recipes, prep lists,
+and coordination. MCP servers have had the same problem for two years. They gave agents tools and raw resources, but they left the agent guessing how to combine those tools for multi-step domain work.
+
+Skills over MCP fixes that gap by letting an MCP server ship domain expertise right alongside its tools. Even better, it is an open standard hosted by the [Agentic AI Foundation](/blog/biggest-news-in-ai-since-anthropic-mcp/), so it belongs to every compatible client including [goose](https://github.com/aaif-goose/goose),
+the AAIF standard coding agent.
+
+## Why Local Skills Alone Hit a Wall
+
+Local filesystem skills work well for [personal workflows](/blog/agiledc-2026-eliminate-waste-empower-developers/) and [single-repository conventions](/blog/put-your-opinions-to-work-with-agents-md-and-keep-them-safe/). In [goose](/blog/making-decisions-with-jev-and-goose/), the built-in Summon platform extension is enabled by default.
+It discovers `SKILL.md` files from `~/.agents/skills/` and `.agents/skills/` among other locations. You drop a markdown file in a folder, and goose loads its name and description at session startup.
+
+That model starts to crack once you integrate with external platforms or internal enterprise services. I have built enough MCP integrations to see the same problem repeat itself. A team writes a
+powerful MCP server with fifteen tools, then stuffs paragraphs of workflow instructions into every tool description because the agent keeps calling them in the wrong order. Context usage explodes, and
+the moment the API changes, every developer's local `SKILL.md` copy goes stale.
+
+AI in the enterprise is a [*context* integration challenge](/blog/create-a-culture-of-context-for-ai/). You want progressive disclosure: Give the agent a lightweight catalog of what it can do, and load the detailed playbook only when the task actually calls for it.
+
+## How Skills Over MCP Works
+
+The [Skills Over MCP Working Group](https://modelcontextprotocol.io/community/working-groups/skills-over-mcp) designed `io.modelcontextprotocol/skills` as a Resources-based extension on top of the core MCP protocol. An MCP server now ships three distinct layers to the host:
+
+- **Tools** expose the executable actions an agent can take.
+- **Resources** expose structured data and files the agent can read.
+- **Skills** carry domain workflows, best practices, and organization-specific playbooks that load on demand and update with the server.
+
+Under [the official extension specification](https://github.com/modelcontextprotocol/ext-skills), compatible clients discover available skills through `skills/list` and get a single skill's metadata through `skills/get`.
+Each skill is a `skill://` resource, so clients read its `SKILL.md` and supporting files with the standard `resources/read`. Servers can also offer the optional `resources/directory/read`
+to list what sits inside a skill's folder. Clients check every file against its published size and digest, and they compare the frontmatter with the catalog entry. If anything fails to match,
+the skill does not load. When Shopify updates its store-design workflow or your platform team updates a deployment runbook, the server publishes the new skill once. Every connected agent gets it automatically.
+
+It is the same advantage web applications had over the desktop software that dominated the early 2000s. You deploy once to the server, and every user gets the latest version without installing anything.
+
+The ecosystem has moved fast. The official TypeScript, C#, Rust (`rmcp` v3.9.0+), and Ruby MCP SDKs already ship beta support for `io.modelcontextprotocol/skills`. According to
+the [ext-skills implementations catalog](https://github.com/modelcontextprotocol/ext-skills/blob/main/docs/implementations.md), servers from GitHub, Cloudflare, Shopify, and Hugging Face already serve skills over the wire.
+
+## Where goose Stands Today
+
+If you want to use [goose](https://goose-docs.ai) to leverage Skills over MCP, there is good news and bad news as of November 2026.
+
+I am a bad news first guy, so here goes. Native host support for `io.modelcontextprotocol/skills` in goose is currently unavailable. It's *planned* and tracked in [aaif-goose/goose#12068](https://github.com/aaif-goose/goose/issues/12068). Because goose is built in Rust and the official
+Rust MCP SDK (`rmcp`) already shipped `io.modelcontextprotocol/skills` in v3.9.0, the foundation is in place. Until `#12068` lands, however, goose cannot negotiate the skills
+extension or call `skills/list` and `skills/get` natively with remote MCP servers. Today its built-in Summon extension only reads built-in skills and local filesystem or plugin skills.
+
+The good news? You do not have to wait on `#12068` to get Skills over MCP working in goose. You have a practical fallback today.
+
+## Mirror Tools: Your Fallback Until SEP-2640 Ships
+
+Until goose implements native SEP-2640 negotiation, *mirror tools* give you a clean stopgap. A mirror tool exposes a server's skill catalog through ordinary MCP tool calls,
+typically `list_skills` and `read_skill`, alongside the standard `io.modelcontextprotocol/skills` extension. Because goose already speaks standard MCP tools fluently, it can connect to any server
+or gateway that offers mirror tools right now and pull remote skills on demand.
+
+To be cleaar, mirror tools are a fallback measure rather than a permanent architecture. They don't offer the protocol-level digest verification and native client lifecycle that SEP-2640 gives you.
+Sill, you do get the core benefit immediately: centralized, server-managed playbooks that stay in sync without copying `SKILL.md` files onto every developer's laptop.
+
+Several servers and gateways in the implementations catalog already ship this fallback out of the box:
+
+- [FastMCP Gateway](https://docs.horizon.prefect.io/skills) serves skills from hosted, external, and virtual servers with per-skill permissions, and it offers optional `list_skills` and `read_skill` mirror tools for clients awaiting native support.
+- [FastMCP Skill Drop](https://gofastmcp.com/skill-drop) turns an uploaded skill or repository into a hosted MCP server that speaks `skills/list` and `skills/get` while also exposing `list_skills` and `read_skill` tools.
+- [mcpproxy-go](https://github.com/smart-mcp-proxy/mcpproxy-go) reads upstream SEP-2640 skills with digest checks and admin approval, then hands them to agents like goose as standard MCP tools. The catalog lists its support as partial, so test it against your servers first.
+- [Capgo](https://github.com/Cap-go/capgo.app) and [SkillzBench](https://skillzbench.com/agents) serve native SEP-2640 skills alongside mirror tools for clients that have not yet implemented the extension.
+- [Univer Workspace](https://github.com/dream-num/univer-workspace) builds on the TypeScript SDK's skills extension and adds a tool fallback.
+
+Connecting goose to any of these servers or gateways takes one command:
+
+```bash
+goose configure
+```
+
+Select `Add Extension`, choose `Remote Extension (Streamable HTTP)` for a hosted server or `Command-line Extension` for a local stdio server, and follow the prompts. Once connected,
+goose calls the mirror tools to discover and read remote skills just like any other MCP tool.
+
+## Pairing Local goose Skills with MCP Servers
+
+If you prefer not to run a gateway yet, you can still pair goose's built-in skills support with your MCP servers through version control. Place the workflow playbook
+in `.agents/skills/<skill-name>/SKILL.md` inside your repository so every engineer on the team gets the same instructions:
+
+```markdown
+---
+name: release-verification
+description: Verify staging health and deployment readiness using our platform MCP server
+---
+
+# Release Verification
+
+1. Call the platform MCP server to fetch the latest staging deployment status.
+2. Confirm zero elevated error rates over the last 30 minutes.
+3. Verify database migration parity before approving production rollout.
+```
+
+You can inspect what goose has discovered at any time from the terminal:
+
+```bash
+goose skills list
+```
+
+Inside an active CLI session, you can also load specific skills explicitly by name:
+
+```bash
+/skills release-verification
+```
+
+Every skill also works as a slash command under its own name, so `/release-verification` does the same thing.
+
+## Preparing Your Own MCP Servers
+
+If your team builds internal MCP servers, add `io.modelcontextprotocol/skills` support now. With the official TypeScript SDK (v2.4.0+), you can serve a directory of `SKILL.md`
+files alongside your tools through the `@modelcontextprotocol/server` package. Clients like Claude Code and VS Code consume them natively today, and you can register thin mirror tools for goose until `#12068` lands:
+
+```typescript
+import { McpServer } from "@modelcontextprotocol/server";
+import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
+
+// Load SKILL.md playbooks from disk
+const skills = await loadSkills("./skills");
+
+const server = new McpServer({
+  name: "platform-ops",
+  version: "1.0.0",
+});
+
+// Attach the skill catalog to the MCP server
+skills.attach(server);
+```
+
+Because `SKILL.md` follows the open [Agent Skills](https://agentskills.io/home#where-can-i-use-agent-skills) format that goose already understands locally, you write the playbook once. [No vendor lock-in](/blog/agentic-ai-foundation-ambassador/) and no duplicated markdown files drifting across laptops.
+
+## Ship the Playbook with the Tools
+
+Agent Skills guide AI agents with domain expertise specific to your organization. By standardizing Skills over MCP in SEP-2640, the MCP community turned
+domain expertise into a versioned, progressive-disclosure protocol layer rather than an afterthought crammed into tool descriptions.
+
+Use mirror tools through a gateway like FastMCP Gateway or `mcpproxy-go` to enjoy Skills over MCP in goose today, and
+track [issue #12068](https://github.com/aaif-goose/goose/issues/12068) so your goose workflows upgrade to native SEP-2640 support the moment it ships.

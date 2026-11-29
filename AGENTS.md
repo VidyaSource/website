@@ -4,77 +4,13 @@
 
 This is the **Vidya** company website ([vidyasource.com](https://www.vidyasource.com)), a static site built with **Astro 7**, deployed to **Cloudflare Pages**. It showcases the company's consulting services, blog, courses, and tutorials.
 
----
-
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Framework | Astro 7 (`output: 'static'`) |
-| UI Components | Astro components + Tailwind Plus Elements (`@tailwindplus/elements`) for interactivity |
-| Styling | Tailwind CSS v4 (via `@tailwindcss/vite` plugin) |
-| Content | Astro Content Layer collections (glob loaders, Markdown `.md` / MDX `.mdx`) |
-| Deployment | Cloudflare Pages (static output to flat `dist/`, no adapter) |
-| PWA | `@vite-pwa/astro` |
-| SEO | `astro-seo-meta`, `astro-seo-schema`, sitemap via `@astrojs/sitemap` |
-| Analytics | Google Tag Manager via `@astrojs/partytown` |
-| Language | TypeScript (strict mode) |
-
----
-
-## Project Structure
-
-```
-src/
-├── components/       # Shared Astro components
-├── content/          # Astro Content Collections (typed, schema-validated)
-│   ├── blog/         # Blog posts (.md and .mdx)
-│   ├── courses/      # Course content (.mdx)
-│   ├── staff/        # Staff data (.json)
-│   └── tutorials/    # Tutorial content (.mdx)
-├── layouts/          # Page layout components, organized by section
-│   ├── blog/
-│   ├── courses/
-│   ├── home/
-│   ├── tutorials/
-│   └── ...
-├── pages/            # File-based routing
-│   ├── index.astro
-│   ├── blog/
-│   ├── courses/
-│   ├── tutorials/
-│   ├── about/
-│   ├── consulting/
-│   ├── contact.astro
-│   └── robots.txt.ts
-└── img/              # Static images (copied to dist on build)
-public/               # Publicly served static assets
-```
+Versions and dependencies are in `package.json`. Integrations and build settings are in `astro.config.mjs`.
 
 ---
 
 ## Content Collections & Schemas
 
-All collections are defined and typed in `src/content/config.ts`. **Always respect these schemas** when adding or editing content.
-
-### `blog` collection (`src/content/blog/`)
-- Files: `.md` or `.mdx`
-- Required frontmatter: `author` (reference to `staff`), `title`, `date`, `description`, `image`
-- Optional: `tags`, `categories`, `youtube` (YouTube video ID), `draft`
-- `draft: true` hides a post from listings
-
-### `courses` collection (`src/content/courses/`)
-- Files: `.mdx`
-- Required: `title`, `category`, `image`, `instructor` (reference to `staff`), `description`, `quote`, `syllabus` (record of section → string array)
-
-### `tutorials` collection (`src/content/tutorials/`)
-- Files: `.mdx`
-- Required: `title`, `date`, `description`, `github`, `image`, `youtube`
-- Optional: `subtitle`, `tags`
-
-### `staff` collection (`src/content/staff/`)
-- Files: `.json` (data collection, not content)
-- Required: `title`, `name`, `profileUrl`, `linkedIn`, `image`
+All collections are defined and typed in `src/content.config.ts`. **Always respect these schemas** when adding or editing content.
 
 ---
 
@@ -82,23 +18,16 @@ All collections are defined and typed in `src/content/config.ts`. **Always respe
 
 ### Components
 - **Astro components** (`.astro`) are the only UI layer — the site has no React/framework islands.
-- **Interactivity** uses Tailwind Plus Elements web components (`<el-autocomplete>`, `<el-popover>`, etc., registered via `TailwindElements.astro`) plus small inline `<script>` blocks. No client-side framework.
+- **Interactivity** uses Tailwind Plus Elements web components (`<el-autocomplete>`, `<el-popover>`, etc., registered via `TailwindElements.astro`) plus small bundled Astro `<script>` blocks (never `is:inline`; see the CSP section). No client-side framework.
 - The `src/components/Images.ts` file centralizes image path helpers.
 
 ### Styling
 - Tailwind CSS v4 is configured via the Vite plugin (`@tailwindcss/vite`), **not** the PostCSS plugin.
 - The `tailwind.config.mjs` defines a **custom design system**: do not use arbitrary Tailwind colors — use the project's palette (`red`, `green`, `blue`, `gray`, `yellow`, `white`, `transparent`, `current`, and social brand colors).
-- Custom fonts: `myriad-pro` (sans), `Inter var` (serif), `Source Code Pro` (code).
-- Dark mode is class-based (`darkMode: "class"`).
-
-### Routing
-- Pages use Astro's file-based routing under `src/pages/`.
-- Dynamic routes (e.g., `[slug].astro`) use `getStaticPaths()` to generate paths from content collections at build time.
 
 ### Images
-- The build script (`astro build && cp -r src/img dist/img`) copies `src/img/` into `dist/` — place images referenced in components under `src/img/`.
-- Blog/course/tutorial images are referenced by path string in frontmatter (e.g., `/img/blog/my-image.webp`) and served from `public/`.
-- The Astro image service is set to `passthroughImageService()` — no automatic image optimization is applied.
+- The build script (`astro build && cp -r src/img dist/img`) copies `src/img/` into `dist/`. Put every image under `src/img/`.
+- Blog/course/tutorial images are referenced by path string in frontmatter (e.g., `/img/blog/my-image.webp`). The file is at the same path under `src/img/`. There is no `public/img/`.
 
 ### SEO & Schema
 - Use the `<VidyaSEO>` component for page-level SEO metadata.
@@ -106,46 +35,12 @@ All collections are defined and typed in `src/content/config.ts`. **Always respe
 
 ---
 
-## Claude Code in the Devcontainer
-
-Claude Code is installed automatically via the [Claude Code Dev Container Feature](https://github.com/anthropics/devcontainer-features/tree/main/src/claude-code) when the container is built. Authentication state and settings are persisted across rebuilds via a named Docker volume mounted at `/home/node/.claude`.
-
-**To use Claude Code with WebStorm:**
-
-1. Open the project in WebStorm and connect to the devcontainer via **File → Remote Development → Dev Containers**.
-2. Once inside the container, open a terminal (`` Alt+F12 ``) and run `claude` to sign in.
-3. Follow the authentication prompt — if the browser callback doesn't reach the container, copy the code shown in the browser and paste it at the `Paste code here if prompted` terminal prompt.
-4. After signing in, run `claude` from any terminal session inside the container to start working.
-
-> Authentication and settings persist across container rebuilds thanks to the `claude-code-config` named volume.
-
----
-
 ## Development
 
-> **Running inside the devcontainer?** The dev server must bind to `0.0.0.0` so that port `4321` is reachable from your host machine via the forwarded port. Use the `--host` flag shown below.
-
-```bash
-# Install dependencies (runs automatically after container creation)
-npm install
-
-# Start dev server — use --host inside the devcontainer
-npm run dev -- --host        # accessible at http://localhost:4321 on the host
-
-# Without the devcontainer (local machine only)
-npm run dev
-
-# Type-check
-npx astro check
-
-# Build for production
-npm run build
-
-# Preview production build — also needs --host inside the devcontainer
-npm run preview -- --host
-```
-
-The dev container (`.devcontainer/devcontainer.json`) uses Node 22 and forwards port `4321`. After container creation, `npm install` runs automatically.
+- Inside the devcontainer the dev server and the preview server must bind to `0.0.0.0`, so that port `4321` is reachable from the host: run `npm run dev -- --host` and `npm run preview -- --host`.
+- Build with `npm run build`, never bare `astro build`: the npm script also copies `src/img/` into `dist/`. Preview the build with `npm run preview`.
+- Type-check with `npx astro check`. No npm script exists for it.
+- The devcontainer runs Node 22 (`.devcontainer/devcontainer.json`). Keep code and dependencies compatible with it.
 
 ---
 
@@ -177,7 +72,7 @@ The dev container (`.devcontainer/devcontainer.json`) uses Node 22 and forwards 
 - `public/theme-init.js` is a tiny render-blocking classic script. It only copies a stored choice (`localStorage.theme`, `light` or `dark`) into the tag before first paint. `ThemeButton.astro` stores only a choice that differs from the system, removes it when the choice matches the system, and keeps `aria-pressed` in step.
 - Use `light-dark()` in component `<style>` blocks (Tailwind does not process those). Use `@variant dark { ... }` in `globals.css`. Never write `.dark` selectors.
 - The theme palette changes only the light and dark variants. `gray.dark` (`#2B2D31`) is the dark page surface. `blue.dark` (`#3C628F`) is the surface for small white text. Check any new color pair against WCAG AA (4.5:1 normal text, 3:1 large text) in both modes.
-- Card images sit in a fixed 16:9 frame (`GenericCard.astro`, `BlogPostCard.astro`) so a picture of any shape never spills over the text below it.
+- Card images sit in a fixed 16:9 frame (`GenericCard.astro`) so a picture of any shape never spills over the text below it.
 
 ## AI consumption
 
@@ -197,4 +92,4 @@ The dev container (`.devcontainer/devcontainer.json`) uses Node 22 and forwards 
 - Do **not** use the PostCSS Tailwind plugin — Tailwind is loaded via the Vite plugin.
 - Do **not** add server-rendered (`output: 'server'`) pages — the site is fully static.
 - Do **not** skip the `author`/`instructor` reference fields in blog/course frontmatter — they must match a valid slug in `src/content/staff/`.
-- Do **not** place images that need to be referenced in frontmatter under `src/img/` — use `public/img/` instead.
+- Do **not** create `public/img/`. Every image, including one referenced in frontmatter, lives under `src/img/`.
