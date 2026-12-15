@@ -1,0 +1,247 @@
+---
+author: neil-chaudhuri
+title: "Schema Drift in MCP Skills: Enforce Contracts at Load Time"
+description: "Schema drift between MCP skills and tools breaks AI agents silently. Pin digests, refuse drifted skills at load time, and replay agent trajectories in CI/CD."
+image: "/img/blog/mcp-skills-schema-drift-contracts.webp"
+date: 2026-12-14
+tags:
+- AI
+- MCP
+- Agent Skills
+- Agentic AI
+- Kotlin
+- Testing
+- Software Engineering
+- Architecture
+- Continuous Integration
+---
+
+After I wrote about [Skills over MCP](/blog/skills-over-mcp-goose/), someone on LinkedIn asked me a great question.
+
+> We found that once skills are versioned alongside tools, a silent schema drift caused our orchestrator to mis-serialize arguments, producing malformed API calls that only surface as 500 errors downstream. How do you enforce deterministic contract validation at skill load time?
+
+The question stings a little because I glossed over that very real problem to keep things simple. When a server publishes a new skill, I wrote, "Every connected agent gets it automatically."
+That is wonderful until the update changes something your agent relied on.
+
+This is a contract problem, and our industry has decades of practice with those. The solution here is analogous to the solutions for previous generations of contract problems.
+Pin each skill and the tools it calls by digest, and refuse to load a skill when anything fails to match.
+Then run static and dynamic checks in your CI/CD pipeline so you catch the problem as soon, and therefore as cheaply, as possible.
+
+## A Skill Is a Consumer
+
+If you have worked with microservices, you understand the tricky nature of contracts. One team renames a field, and another team's service breaks. Teams that read from a message queue in an event sourcing architecture face the same problem
+whenever a producer changes an event. Ian Robinson wrote about [consumer-driven contracts](https://martinfowler.com/articles/consumerDrivenContracts.html) back in 2006, and the advice still holds up. Consumers spell out what they expect, and the provider tests every change against those
+expectations lest support tickets and angry meetings ensue.
+
+A skill is a consumer too. It just happens to be written in natural language.
+
+Suppose your MCP server ships a `process-refunds` skill alongside an `issue_refund` tool. The skill tells the agent to pass the refund `amount` in dollars. Then imagine the team that owns the tool replaces `amount` with
+an integer called `amountCents`, and nobody updates the skill. The skill now misleads the model, which makes an outdated tool call. You get no warning because there is
+no validation step, like compilation or tests when developing conventional API contracts, to warn you of the conflict.
+
+A conventional client fails predictably. An agent improvises, and not in a funny [Steve Carell kind of way](https://www.youtube.com/watch?v=oH5qCir3LPA).
+Because it might follow the schema on one run and the skill on the next, you can watch a demo succeed in the morning and spend the afternoon chasing an error you can't reproduce.
+Flaky services have always been the bane of distributed systems.
+
+Another problem is the 500. The [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) says servers *must* validate all tool inputs. It also asks servers to report
+validation errors in the tool result with `isError: true` so the model can correct itself and try again. An MCP server that forwards malformed arguments to an API or other data source until something blows up has skipped its half of the contract.
+That is the first thing to address if you own the MCP server.
+
+## What the Spec Gives You
+
+The [Agent Skills over MCP extension](https://modelcontextprotocol.io/seps/2640-skills-extension) already does some of the work. A server lists every file in a skill with its SHA-256 digest, and the host must reject any file that fails to match.
+
+However, the digest comes from the same server that sends the file, so a match proves only that the server agrees with itself. It can't tell you whether this is the skill you tested.
+It also says nothing about the tools. An MCP tool definition carries a name, a description, an input schema, and an optional output schema, but it has no version or digest of its own.
+
+With traditional API contracts, you pin a version number, and you can do that here too. A server can keep every version of a skill at its own URI (SEP-2640 even lets you put the version in the path),
+so an agent always knows where to find the skill you tested. But a version number is a promise, which takes discipline. Someone has to remember to bump it, and nothing stops a server from changing the content under the same version number.
+A digest is proof because it changes automatically whenever the content does. So pin both. The version tells your agent where to look, and the digest tells it whether what it found is what you tested.
+
+To be fair, pinning has a real cost. When the server team ships a fix, every pinned agent keeps running the old version until someone moves the pin. Some teams want that fix everywhere in minutes.
+
+Any of this sound familiar? You already make this trade with every library you use. You don't deploy the latest version of each dependency the moment it ships. A tool or manual inspection proposes the update, and your
+pipeline decides whether to take it. Skills deserve the same treatment. Just make sure your server keeps the old versions around. A pin against a server that serves only the latest content can't fetch the version you
+tested. It can only refuse the new one, and your agent stops working until someone moves the pin.
+
+## Write the Contract Down
+
+Start with a file that records exactly what you tested. I like [Pkl](https://pkl-lang.org) for this because I want types in my configuration as much as I want them in my code. It's the same reason I use Pkl for [infrastructure as code](/blog/infrastructure-as-code-formae-pkl-aws/).
+
+```pkl
+/// The skill and tools that this release was tested against.
+module com.vidyasource.skills.SkillContract
+
+typealias Digest = String(matches(Regex("sha256:[0-9a-f]{64}")))
+typealias SkillFile = String(matches(Regex("skill://[^/].*")))
+typealias ToolName = String(matches(Regex("[A-Za-z0-9_.-]{1,128}")))
+
+files: Mapping<SkillFile, Digest>(!isEmpty)
+tools: Mapping<ToolName, Digest>(!isEmpty)
+```
+
+Each skill gets its own contract. If someone mangles a digest, Pkl rejects the file before your application ever sees it.
+
+```pkl
+amends "SkillContract.pkl"
+
+files {
+  ["skill://refunds/SKILL.md"] = "sha256:e0fb01ce5fd20f2c33caad89a2964c831c3fb4be2931b92671160e41d1eb2c3f"
+}
+
+tools {
+  ["issue_refund"] = "sha256:7588d1aa00845e653b70e947a2923ce1c68810a921aaf7dd5541d249496a3fdc"
+}
+```
+
+A skill file is easy to hash because you hash its raw bytes. A tool definition is JSON, where key order and whitespace mean nothing, so a naive hash raises false alarms.
+[RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) solves this with a canonical form for JSON, and a [small Java library](https://github.com/erdtman/java-json-canonicalization) implements it.
+
+```kotlin
+@JvmInline
+value class Digest private constructor(val value: String) {
+    companion object {
+        fun ofFile(content: ByteArray): Digest = sha256(content)
+
+        /** RFC 8785 sorts the keys and strips the whitespace, so only a real change moves the digest. */
+        fun ofTool(definition: String): Digest = sha256(JsonCanonicalizer(definition).encodedUTF8)
+
+        private fun sha256(bytes: ByteArray): Digest =
+            Digest("sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)))
+    }
+}
+```
+
+Hash the tool's name, description, input schema, and output schema together. The description belongs in there because the model reads it. A reworded description can change what your agent does even when the schema stays put.
+
+## Refuse at Load Time
+
+Now for the question as asked. I build my agents in Kotlin, so my answer involves a lot of types. These describe everything a skill depends on and everything that can go wrong.
+
+```kotlin
+/** Everything a skill depends on: its own files and the tools it tells the agent to call. */
+sealed interface Part {
+    data class SkillFile(val uri: SkillUri) : Part
+    data class Tool(val name: ToolName) : Part
+}
+
+sealed interface Violation {
+    data class Missing(val part: Part) : Violation
+    data class Unpinned(val part: Part) : Violation
+    data class Drifted(val part: Part, val pinned: Digest, val served: Digest) : Violation
+}
+
+data class SkillContract(val pins: Map<Part, Digest>)
+```
+
+The check compares the digests you pinned with digests you compute from what the server actually sent. It uses [Arrow](https://arrow-kt.io) to put the failure in the function's signature.
+
+```kotlin
+/** The only kind of skill the orchestrator can load. */
+class VerifiedSkill private constructor(val parts: Set<Part>) {
+    companion object {
+        context(_: Raise<NonEmptyList<Violation>>)
+        fun verify(contract: SkillContract, served: Map<Part, Digest>): VerifiedSkill {
+            val broken = contract.pins.mapNotNull { (part, pinned) ->
+                when (val actual = served[part]) {
+                    null -> Violation.Missing(part)
+                    pinned -> null
+                    else -> Violation.Drifted(part, pinned, actual)
+                }
+            }
+            val unpinned = (served.keys - contract.pins.keys)
+                .filterIsInstance<Part.SkillFile>()
+                .map(Violation::Unpinned)
+
+            (broken + unpinned).toNonEmptyListOrNull()?.let { raise(it) }
+            return VerifiedSkill(contract.pins.keys)
+        }
+    }
+}
+```
+
+This is where the determinism comes from. The function takes two maps and returns a skill or a list of violations. It never touches a clock, a network, or a model, so the same inputs always produce the same answer.
+
+The private constructor matters just as much. If the orchestrator's load function accepts only a `VerifiedSkill`, then nobody on your team, human or AI, can skip the check because the code that skips it won't compile. Alexis King calls this idea
+["Parse, don't validate,"](https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/) and it is one more reason I keep saying [types and tests are both essential](/blog/why-types-and-tests-are-both-essential-in-programming/).
+
+When verification fails, the orchestrator disables that one skill, raises an alert that names the tool, and keeps serving the rest. An agent that says "I can't issue refunds right now" is annoying. An agent that guesses at refund amounts is a much worse day.
+
+Three details are easy to miss:
+
+- **Dynamic skills.** The spec lets a server mark a skill's files as `"dynamic"` and publish no digests at all. You can't pin what changes on every request, so I would refuse those skills in production.
+- **Changes after load.** A load-time check is a snapshot. Run it again when the server sends `notifications/tools/list_changed`, and validate the arguments against the tool's input schema before every call.
+- **Loose schemas.** Set `additionalProperties` to `false` on your tools. Without it, a renamed optional argument sails through validation and quietly does nothing.
+
+## Catch It in the Pipeline First
+
+A refusal at load time protects your data, but it's still an outage for whoever needed a refund. You want to find out sooner. In a Gradle build, that means a task that runs the same verification and fails the build on any violation.
+
+```kotlin
+val verifySkillContracts = tasks.register<JavaExec>("verifySkillContracts") {
+    group = "verification"
+    description = "Fails when a served skill or tool no longer matches its pinned digest"
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "com.vidyasource.skills.VerifySkillContractsKt"
+    args("contracts")
+}
+
+tasks.check { dependsOn(verifySkillContracts) }
+```
+
+The program behind that task reads the server's address from its environment, so no URL ends up in the code.
+
+Run it on every commit, and run it on a schedule too. Your pipeline starts when *you* change something, but a remote server changes whenever its own team feels like it. A nightly run finds that drift while everyone is asleep.
+
+Better still, stop the break at its source. At Vidya, we run [oasdiff](https://www.oasdiff.com) on our OpenAPI specs, and it fails the build on any change that would break a client. If another team owns the MCP server, hand them your contract tests.
+Martin Fowler [recommends exactly that](https://martinfowler.com/bliki/ContractTest.html) with external services, and it turns your surprise into their failed build.
+
+## Replay the Trajectories
+
+Digests tell you *that* something changed. You still need to know whether it matters, and this is where dynamic checks come in. A trajectory is the sequence of tool calls an agent makes to finish a task. Once you record the good ones, you can replay them in two ways.
+
+The first replay needs no model. Take the calls your agent made when everything worked, and validate them against the schemas the server offers today. This one uses [TestBalloon](https://github.com/infix-de/testBalloon) to run the tests and a
+[JSON Schema validator](https://github.com/networknt/json-schema-validator) behind the `violations` function.
+
+```kotlin
+recordedTrajectories.forEach { trajectory ->
+    test("every recorded call in '${trajectory.name}' still fits the tool it names") {
+        trajectory.calls.forEach { call ->
+            withClue(call) { servedTools.getValue(call.tool).violations(call.arguments).shouldBeEmpty() }
+        }
+    }
+}
+```
+
+If you replay the original refund call against the new schema, the validator reports `required property 'amountCents' not found`. That beats a 500 from a service three hops away. It's also fast and deterministic, so it belongs in every commit.
+
+The second replay needs a real model because it answers a different question. Someone can reword a skill without touching a schema, and the agent may start calling tools in a different order or skip one altogether.
+When a skill changes, give the model the new version with the same tasks and compare the calls it makes with the ones you recorded. I use [Dokimos](https://github.com/dokimos-dev/dokimos) for this on the JVM.
+
+```kotlin
+private val toolChoice: List<Evaluator> = evaluators {
+    toolCorrectness { matchMode = ToolCorrectnessEvaluator.MatchMode.NAMES_AND_ARGS }
+    toolTrajectory { matchMode = ToolTrajectoryEvaluator.MatchMode.IN_ORDER }
+    toolCallValidity { strictMode = true }
+}
+```
+
+Models vary from run to run, so one green result is an anecdote. Run each task several times, and decide in advance what pass rate you will accept. Run this stage whenever a pin changes since that is when behavior is likely to move.
+
+Don't be tempted to mock the model here. If your test scripts the model's response and then checks which tool it picked, you have tested your own script.
+
+## What a Digest Can't See
+
+In 1999, NASA lost the [Mars Climate Orbiter](https://science.nasa.gov/mission/mars-climate-orbiter/) because ground software worked in English units while the spacecraft expected metric. Every number was a perfectly valid number.
+
+The same thing can happen to your refunds. If the server starts treating `amount` as cents and nobody changes the schema or the description, every digest matches and every recorded call validates. Only a test against the real service catches that.
+Issue a refund in the sandbox, read it back, and check that the customer got $41.18 instead of 41 cents.
+
+Good names help too. An argument called `amountCents` is hard to misread, whether the reader is a person or a model. The team that renamed that field had the right idea. They just needed to tell their consumers.
+
+## Start with the Pins
+
+You shouldn't have to build any of this yourself. [Gradle](https://docs.gradle.org/current/userguide/dependency_locking.html), npm, and Cargo can all lock dependencies. As agent frameworks mature, I think they should do the same for skills and tools.
+The community that designed Skills over MCP has already [discussed](https://github.com/modelcontextprotocol/ext-skills/blob/main/docs/archive/open-questions.md) letting a skill declare the tools it depends on, which would be a great place to start.
+
+Until then, you can get most of the benefit from one small file and one pure function. Pick the skill that would hurt the most if it went wrong, pin it along with its tools, and make the build fail when they drift.
