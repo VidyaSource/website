@@ -86,7 +86,7 @@ Each skill gets its own contract. If someone mangles a digest, Pkl rejects the f
 amends "SkillContract.pkl"
 
 files {
-  ["skill://refunds/SKILL.md"] = "sha256:e0fb01ce5fd20f2c33caad89a2964c831c3fb4be2931b92671160e41d1eb2c3f"
+  ["skill://v3/process-refunds/SKILL.md"] = "sha256:e0fb01ce5fd20f2c33caad89a2964c831c3fb4be2931b92671160e41d1eb2c3f"
 }
 
 tools {
@@ -95,7 +95,8 @@ tools {
 ```
 
 A skill file is easy to hash because you hash its raw bytes. A tool definition is JSON, where key order and whitespace mean nothing, so a naive hash raises false alarms.
-[RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) solves this with a canonical form for JSON, and a [small Java library](https://github.com/erdtman/java-json-canonicalization) implements it.
+[RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) solves this with a canonical form for JSON, and [Titanium JCS](https://github.com/filip26/titanium-jcs) implements it on the JVM. This is the
+Kotlin code that exercises it.
 
 ```kotlin
 @JvmInline
@@ -103,11 +104,13 @@ value class Digest private constructor(val value: String) {
     companion object {
         fun ofFile(content: ByteArray): Digest = sha256(content)
 
-        /** RFC 8785 sorts the keys and strips the whitespace, so only a real change moves the digest. */
-        fun ofTool(definition: String): Digest = sha256(JsonCanonicalizer(definition).encodedUTF8)
+        /** RFC 8785 sorts keys and strips whitespace, so only a real change moves the digest. */
+        fun ofTool(definition: String): Digest =
+            sha256(Jcs.canonize(JsonMapper.shared().readValue(definition, Any::class.java)))
 
-        private fun sha256(bytes: ByteArray): Digest =
-            Digest("sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)))
+        private fun sha256(bytes: ByteArray): Digest = Digest("sha256:" + HexFormat.of()
+            .formatHex(MessageDigest.getInstance("SHA-256")
+            .digest(bytes)))
     }
 }
 ```
@@ -116,7 +119,8 @@ Hash the tool's name, description, input schema, and output schema together. The
 
 ## Refuse at Load Time
 
-Now for the question as asked. I build my agents in Kotlin, so my answer involves a lot of types. These describe everything a skill depends on and everything that can go wrong.
+Now for the question as asked. I build my agents in Kotlin and always use sealed types to "make impossible states impossible."
+These types describe everything a skill depends on and everything that can go wrong.
 
 ```kotlin
 /** Everything a skill depends on: its own files and the tools it tells the agent to call. */
@@ -134,7 +138,8 @@ sealed interface Violation {
 data class SkillContract(val pins: Map<Part, Digest>)
 ```
 
-The check compares the digests you pinned with digests you compute from what the server actually sent. It uses [Arrow](https://arrow-kt.io) to put the failure in the function's signature.
+The check compares the digests you pinned with digests you compute from what the server actually sent. Because I am a big fan of
+Effect-Oriented Programming, this code leverages Kotlin context parameters and the [Arrow](https://arrow-kt.io) library to represent the failure as a value in the function's signature.
 
 ```kotlin
 /** The only kind of skill the orchestrator can load. */
@@ -165,7 +170,7 @@ This is where the determinism comes from. The function takes two maps and return
 The private constructor matters just as much. If the orchestrator's load function accepts only a `VerifiedSkill`, then nobody on your team, human or AI, can skip the check because the code that skips it won't compile. Alexis King calls this idea
 ["Parse, don't validate,"](https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/) and it is one more reason I keep saying [types and tests are both essential](/blog/why-types-and-tests-are-both-essential-in-programming/).
 
-When verification fails, the orchestrator disables that one skill, raises an alert that names the tool, and keeps serving the rest. An agent that says "I can't issue refunds right now" is annoying. An agent that guesses at refund amounts is a much worse day.
+When verification fails, the orchestrator disables that one skill, raises an alert that names the tool, and keeps serving the rest. An agent that says "I can't issue refunds right now" is annoying. An agent that guesses at refund amounts is much worse.
 
 Three details are easy to miss:
 
@@ -194,7 +199,7 @@ The program behind that task reads the server's address from its environment, so
 Run it on every commit, and run it on a schedule too. Your pipeline starts when *you* change something, but a remote server changes whenever its own team feels like it. A nightly run finds that drift while everyone is asleep.
 
 Better still, stop the break at its source. At Vidya, we run [oasdiff](https://www.oasdiff.com) on our OpenAPI specs, and it fails the build on any change that would break a client. If another team owns the MCP server, hand them your contract tests.
-Martin Fowler [recommends exactly that](https://martinfowler.com/bliki/ContractTest.html) with external services, and it turns your surprise into their failed build.
+Martin Fowler [recommends exactly that](https://martinfowler.com/bliki/ContractTest.html) with external services, and it turns your unwelcome surprise into their failed build.
 
 ## Replay the Trajectories
 
@@ -226,7 +231,7 @@ private val toolChoice: List<Evaluator> = evaluators {
 }
 ```
 
-Models vary from run to run, so one green result is an anecdote. Run each task several times, and decide in advance what pass rate you will accept. Run this stage whenever a pin changes since that is when behavior is likely to move.
+Models vary from run to run, so one green result isn't enough. Run each task several times, and decide in advance what pass rate you will accept. Run this stage whenever a pin changes since that is when behavior is likely to move.
 
 Don't be tempted to mock the model here. If your test scripts the model's response and then checks which tool it picked, you have tested your own script.
 
