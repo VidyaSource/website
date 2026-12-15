@@ -246,7 +246,12 @@ Good names help too. An argument called `amountCents` is hard to misread, whethe
 
 ## Start with the Pins
 
+Contract-driven development has kept distributed systems running for decades. It isn't glamorous or easy, but production depends on it. These ideas go even harder in AI architectures because they are distributed
+systems with contracts everywhere. Some are obvious, like an API call to a model or the input schema for a tool in an MCP server. Others are subtle, like the natural language in
+Agent Skills or a tool description that tells the model what an argument means.
+
 You shouldn't have to build any of this yourself. [Gradle](https://docs.gradle.org/current/userguide/dependency_locking.html), npm, and Cargo can all lock dependencies. As agent frameworks mature, I think they should do the same for skills and tools.
 The community that designed Skills over MCP has already [discussed](https://github.com/modelcontextprotocol/ext-skills/blob/main/docs/archive/open-questions.md) letting a skill declare the tools it depends on, which would be a great place to start.
 
 Until then, you can get most of the benefit from one small file and one pure function. Pick the skill that would hurt the most if it went wrong, pin it along with its tools, and make the build fail when they drift.
+
